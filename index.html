@@ -172,7 +172,7 @@
 <body>
   <div class="container">
     <h1>Pixel Rickroll Transition</h1>
-    <p class="subtitle">元動画を途中で止めてピクセル分解し、分解音（中盤リピート）を鳴らしながらリックロール動画へ切り替えるツールです。</p>
+    <p class="subtitle">元動画を途中で止めてピクセル分解し、<code>bugged.mp3</code>（中盤固定リピート）を鳴らしながらリックロール動画へ切り替えるツールです。</p>
 
     <div class="card">
       <div class="grid">
@@ -185,11 +185,6 @@
           <input type="file" id="rickFile" accept="video/*">
         </div>
         <div>
-          <label for="glitchAudioFile">分解時の音声（任意 / 既定: ./bugged.mp3）</label>
-          <input type="file" id="glitchAudioFile" accept="audio/*">
-          <div id="audioStatus" class="hint">./bugged.mp3 を確認中...</div>
-        </div>
-        <div>
           <label for="freezeAt">停止する秒数</label>
           <input type="number" id="freezeAt" value="3.0" min="0.1" step="0.1">
         </div>
@@ -200,15 +195,7 @@
         <div>
           <label for="transDur">分解・再構成の長さ（秒）</label>
           <input type="number" id="transDur" value="1.8" min="0.3" step="0.1">
-          <div class="hint">長いほど中盤ループ区間を自動でリピートします</div>
-        </div>
-        <div>
-          <label for="loopStart">音程安定ループ開始（秒）</label>
-          <input type="number" id="loopStart" value="0.26" min="0" step="0.01">
-        </div>
-        <div>
-          <label for="loopEnd">音程安定ループ終了（秒）</label>
-          <input type="number" id="loopEnd" value="0.66" min="0.05" step="0.01">
+          <div class="hint">分解時間に応じて bugged.mp3 の中盤（0.26〜0.66秒）を自動でリピートします</div>
         </div>
         <div>
           <label for="glitchVolume">分解音の音量</label>
@@ -233,6 +220,7 @@
         <button id="stopBtn" class="danger" disabled>停止</button>
       </div>
 
+      <div id="audioStatus" class="hint">bugged.mp3 を読み込み中...</div>
       <div id="status" class="status">元動画とリックロール動画の両方を選択してください。</div>
       <a id="downloadLink" download="rickroll-transition.webm">録画した動画をダウンロード</a>
     </div>
@@ -248,16 +236,22 @@
   </div>
 
   <script>
+    // 分解時の固定音声と固定ループ設定（bugged.mp3 解析値）
+    const GLITCH_AUDIO_URL = "./bugged.mp3";
+    const GLITCH_START_OFFSET = 0.05; // 冒頭のMP3パディング・微細ノイズをスキップ
+    const GLITCH_LOOP_START = 0.26;   // 音程安定区間の開始（秒）
+    const GLITCH_LOOP_END = 0.66;     // 音程安定区間の終了（秒）
+    const GLITCH_FADE_IN = 0.02;      // 開始時のフェードイン（秒）
+    const GLITCH_CROSSFADE = 0.025;   // ループ継ぎ目のクロスフェード（秒）
+    const GLITCH_FADE_OUT = 0.04;     // 終了時のフェードアウト（秒）
+
     const srcFileInput = document.getElementById("srcFile");
     const rickFileInput = document.getElementById("rickFile");
-    const glitchAudioInput = document.getElementById("glitchAudioFile");
     const audioStatusEl = document.getElementById("audioStatus");
 
     const freezeAtInput = document.getElementById("freezeAt");
     const freezeDurInput = document.getElementById("freezeDur");
     const transDurInput = document.getElementById("transDur");
-    const loopStartInput = document.getElementById("loopStart");
-    const loopEndInput = document.getElementById("loopEnd");
     const glitchVolumeInput = document.getElementById("glitchVolume");
     const blockSizeInput = document.getElementById("blockSize");
     const modeSelect = document.getElementById("mode");
@@ -288,11 +282,9 @@
 
     // 分解音声（ArrayBuffer を保持し、再生時の AudioContext でデコード）
     let glitchAudioRaw = null;
-    let glitchAudioName = "bugged.mp3";
     let glitchBuffer = null;
-    let activeGlitchSource = null;
-    let activeGlitchGain = null;
-    let glitchOutroReleased = false;
+    let glitchSources = [];
+    let glitchMasterGain = null;
 
     let rafId = null;
     let phase = "idle"; // idle | src | freeze | transition | rick
@@ -318,33 +310,17 @@
       stopBtn.disabled = !running;
     }
 
-    async function loadDefaultGlitchAudio() {
+    async function loadFixedGlitchAudio() {
       try {
-        const res = await fetch("./bugged.mp3");
+        const res = await fetch(GLITCH_AUDIO_URL, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         glitchAudioRaw = await res.arrayBuffer();
-        glitchAudioName = "bugged.mp3";
         glitchBuffer = null;
-        audioStatusEl.textContent = "読み込み済み: ./bugged.mp3";
+        audioStatusEl.textContent = "音声準備完了: ./bugged.mp3（固定ループ 0.26〜0.66秒）";
       } catch (err) {
-        audioStatusEl.textContent = "自動読み込み不可（ローカル閲覧時は上のファイル選択で bugged.mp3 を指定）";
+        glitchAudioRaw = null;
+        audioStatusEl.textContent = "bugged.mp3 を読み込めませんでした。index.html と同じフォルダに配置し、GitHub Pages またはローカルサーバー経由で開いてください。";
       }
-    }
-
-    function loadGlitchAudioFile(input) {
-      const file = input.files && input.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        glitchAudioRaw = reader.result;
-        glitchAudioName = file.name;
-        glitchBuffer = null;
-        audioStatusEl.textContent = `読み込み済み: ${file.name}`;
-      };
-      reader.onerror = () => {
-        audioStatusEl.textContent = "音声ファイルの読み込みに失敗しました。";
-      };
-      reader.readAsArrayBuffer(file);
     }
 
     function loadVideoFile(input, video, isSrc) {
@@ -393,14 +369,6 @@
       const raw = parseInt(blockSizeInput.value, 10);
       if (Number.isNaN(raw)) return 16;
       return Math.max(4, Math.min(64, raw));
-    }
-
-    function getLoopBounds(duration) {
-      const rawStart = parseFloat(loopStartInput.value);
-      const rawEnd = parseFloat(loopEndInput.value);
-      const start = Number.isNaN(rawStart) ? 0.26 : Math.max(0, Math.min(duration - 0.05, rawStart));
-      const end = Number.isNaN(rawEnd) ? 0.66 : Math.max(start + 0.05, Math.min(duration, rawEnd));
-      return { start, end };
     }
 
     function easeInOutCubic(t) {
@@ -485,72 +453,110 @@
       activeAudioCtx = audioCtx;
       activeRecordDest = audioCtx.createMediaStreamDestination();
 
+      if (!glitchAudioRaw) {
+        await loadFixedGlitchAudio();
+      }
+
       if (glitchAudioRaw) {
         try {
           // decodeAudioData は ArrayBuffer を消費するため copy を渡す
           glitchBuffer = await audioCtx.decodeAudioData(glitchAudioRaw.slice(0));
         } catch (err) {
-          console.warn(`${glitchAudioName} のデコードに失敗しました:`, err);
+          console.warn("bugged.mp3 のデコードに失敗しました:", err);
           glitchBuffer = null;
         }
       }
+    }
+
+    function scheduleSegment(startTime, offset, duration, fadeIn, fadeOut) {
+      const source = activeAudioCtx.createBufferSource();
+      source.buffer = glitchBuffer;
+
+      const segGain = activeAudioCtx.createGain();
+      segGain.gain.setValueAtTime(0, startTime);
+      if (fadeIn > 0) {
+        segGain.gain.linearRampToValueAtTime(1, startTime + fadeIn);
+      } else {
+        segGain.gain.setValueAtTime(1, startTime);
+      }
+
+      const endTime = startTime + duration;
+      const actualFadeOut = Math.min(fadeOut, duration * 0.5);
+      if (actualFadeOut > 0) {
+        segGain.gain.setValueAtTime(1, endTime - actualFadeOut);
+        segGain.gain.linearRampToValueAtTime(0, endTime);
+      }
+
+      source.connect(segGain);
+      segGain.connect(glitchMasterGain);
+
+      source.start(startTime, offset, duration);
+      glitchSources.push(source);
+      source.onended = () => {
+        glitchSources = glitchSources.filter((s) => s !== source);
+      };
     }
 
     function startGlitchSound(transDurSec) {
       stopGlitchSound(false);
       if (!activeAudioCtx || !glitchBuffer) return;
 
-      const { start: loopStart, end: loopEnd } = getLoopBounds(glitchBuffer.duration);
-      const source = activeAudioCtx.createBufferSource();
-      source.buffer = glitchBuffer;
+      const totalBufDur = glitchBuffer.duration;
+      const startOffset = Math.min(GLITCH_START_OFFSET, Math.max(0, totalBufDur - 0.1));
+      const loopStart = Math.min(GLITCH_LOOP_START, Math.max(startOffset, totalBufDur - 0.1));
+      const loopEnd = Math.min(GLITCH_LOOP_END, totalBufDur);
+      const loopLen = loopEnd - loopStart;
+      const introLen = loopEnd - startOffset;
+      const outroLen = Math.max(0, totalBufDur - loopEnd);
 
-      const gain = activeAudioCtx.createGain();
+      const masterGain = activeAudioCtx.createGain();
       const rawVol = parseFloat(glitchVolumeInput.value);
       const vol = Number.isNaN(rawVol) ? 1.0 : Math.max(0, Math.min(2, rawVol));
-      gain.gain.setValueAtTime(vol, activeAudioCtx.currentTime);
-
-      source.connect(gain);
-      gain.connect(activeAudioCtx.destination);
+      masterGain.gain.setValueAtTime(vol, activeAudioCtx.currentTime);
+      masterGain.connect(activeAudioCtx.destination);
       if (activeRecordDest) {
-        gain.connect(activeRecordDest);
+        masterGain.connect(activeRecordDest);
+      }
+      glitchMasterGain = masterGain;
+
+      const t0 = activeAudioCtx.currentTime + 0.005;
+
+      // 分解時間が非常に短い場合はイントロのみを滑らかにフェードして終了
+      if (loopLen <= GLITCH_CROSSFADE * 2 || transDurSec <= introLen + 0.05) {
+        const playDur = Math.min(transDurSec, totalBufDur - startOffset);
+        scheduleSegment(t0, startOffset, playDur, GLITCH_FADE_IN, GLITCH_FADE_OUT);
+        return;
       }
 
-      // 分解時間がループ終了位置より長い場合は中盤の音程安定区間をリピート
-      const shouldLoop = transDurSec > loopEnd;
-      source.loop = shouldLoop;
-      source.loopStart = loopStart;
-      source.loopEnd = loopEnd;
-      glitchOutroReleased = !shouldLoop;
+      // 1. イントロ（冒頭のノイズをスキップして loopEnd まで）
+      let cursor = t0;
+      scheduleSegment(cursor, startOffset, introLen, GLITCH_FADE_IN, GLITCH_CROSSFADE);
+      cursor += introLen - GLITCH_CROSSFADE;
 
-      source.onended = () => {
-        if (activeGlitchSource === source) {
-          activeGlitchSource = null;
-          activeGlitchGain = null;
-        }
-      };
+      // 2. 分解時間に合わせて中盤（0.26〜0.66秒）をクロスフェードでリピート
+      const targetEnd = t0 + transDurSec;
+      const outroStartLimit = targetEnd - outroLen;
 
-      source.start(0);
-      activeGlitchSource = source;
-      activeGlitchGain = gain;
-    }
+      while (cursor + (loopLen - GLITCH_CROSSFADE) <= outroStartLimit) {
+        scheduleSegment(cursor, loopStart, loopLen, GLITCH_CROSSFADE, GLITCH_CROSSFADE);
+        cursor += loopLen - GLITCH_CROSSFADE;
+      }
 
-    function updateGlitchLoop(remainingSec) {
-      if (!activeGlitchSource || !glitchBuffer || glitchOutroReleased) return;
-      const { end: loopEnd } = getLoopBounds(glitchBuffer.duration);
-      const outroLen = Math.max(0, glitchBuffer.duration - loopEnd);
-      // 残り時間がアウトロ長以下になったらループ解除して自然に最後まで流し切る
-      if (remainingSec <= outroLen) {
-        activeGlitchSource.loop = false;
-        glitchOutroReleased = true;
+      // 3. アウトロ（loopStart〜末尾まで自然に流し、transDur の終わりでフェード）
+      const remaining = targetEnd - cursor;
+      if (remaining > 0.02) {
+        const playDur = Math.min(remaining, totalBufDur - loopStart);
+        scheduleSegment(cursor, loopStart, playDur, GLITCH_CROSSFADE, GLITCH_FADE_OUT);
       }
     }
 
     function stopGlitchSound(fade = true) {
-      if (!activeGlitchSource) return;
-      const src = activeGlitchSource;
-      const gain = activeGlitchGain;
-      activeGlitchSource = null;
-      activeGlitchGain = null;
+      const sources = glitchSources;
+      const gain = glitchMasterGain;
+      glitchSources = [];
+      glitchMasterGain = null;
+
+      if (sources.length === 0 && !gain) return;
 
       try {
         if (fade && activeAudioCtx && gain) {
@@ -558,9 +564,17 @@
           gain.gain.cancelScheduledValues(now);
           gain.gain.setValueAtTime(gain.gain.value, now);
           gain.gain.linearRampToValueAtTime(0, now + 0.03);
-          src.stop(now + 0.035);
+          for (const src of sources) {
+            try {
+              src.stop(now + 0.035);
+            } catch (e) {}
+          }
         } else {
-          src.stop();
+          for (const src of sources) {
+            try {
+              src.stop();
+            } catch (e) {}
+          }
         }
       } catch (err) {
         // すでに停止済みの場合は無視
@@ -603,7 +617,7 @@
       const canvasStream = stage.captureStream(30);
       const tracks = [...canvasStream.getVideoTracks()];
 
-      // 動画音声 + 分解音声（Web Audio）を同じ destination に合成
+      // 動画音声 + bugged.mp3（Web Audio）を同じ destination に合成
       if (activeAudioCtx && activeRecordDest) {
         try {
           if (typeof srcVideo.captureStream === "function") {
@@ -713,10 +727,7 @@
       } else if (phase === "transition") {
         const elapsedMs = now - phaseStart;
         const rawT = Math.min(1, elapsedMs / transDur);
-        const remainingSec = Math.max(0, (transDur - elapsedMs) / 1000);
         const t = easeInOutCubic(rawT);
-
-        updateGlitchLoop(remainingSec);
 
         if (mode === "assemble") {
           ctx.fillStyle = "#000000";
@@ -781,7 +792,6 @@
 
     srcFileInput.addEventListener("change", () => loadVideoFile(srcFileInput, srcVideo, true));
     rickFileInput.addEventListener("change", () => loadVideoFile(rickFileInput, rickVideo, false));
-    glitchAudioInput.addEventListener("change", () => loadGlitchAudioFile(glitchAudioInput));
     previewBtn.addEventListener("click", () => startPlayback(false));
     recordBtn.addEventListener("click", () => startPlayback(true));
     stopBtn.addEventListener("click", () => {
@@ -789,7 +799,7 @@
       setStatus("停止しました。");
     });
 
-    loadDefaultGlitchAudio();
+    loadFixedGlitchAudio();
   </script>
 </body>
 </html>
