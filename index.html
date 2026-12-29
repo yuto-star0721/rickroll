@@ -75,6 +75,12 @@
       font-size: 0.9rem;
     }
 
+    input:disabled,
+    select:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     .actions {
       display: flex;
       flex-wrap: wrap;
@@ -142,6 +148,10 @@
       color: var(--success);
     }
 
+    .status.error {
+      color: var(--danger);
+    }
+
     video {
       display: none;
     }
@@ -179,7 +189,7 @@
         </div>
         <div>
           <label for="freezeDur">静止時間（秒）</label>
-          <input type="number" id="freezeDur" value="0.6" min="0" step="0.1">
+          <input type="number" id="freezeDur" value="0.6" min="0" max="30" step="0.1">
         </div>
         <div>
           <label for="glitchVolume">音量</label>
@@ -214,14 +224,16 @@
       </div>
     </div>
 
-    <video id="srcVideo" playsinline crossorigin="anonymous"></video>
-    <video id="rickVideo" playsinline crossorigin="anonymous"></video>
+    <video id="srcVideo" playsinline preload="auto" crossorigin="anonymous"></video>
+    <video id="rickVideo" playsinline preload="auto" crossorigin="anonymous"></video>
   </div>
 
   <script>
     const GLITCH_AUDIO_URL = "./bugged.mp3";
     const FALLBACK_TRANS_DURATION_SEC = 1.8;
     const EXPORT_FPS = 30;
+    const VIDEO_TIMESCALE = 30000;
+    const SEEK_TIMEOUT_MS = 8000;
     const FFMPEG_CORE_BASE_URL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd";
 
     const srcFileInput = document.getElementById("srcFile");
@@ -266,56 +278,130 @@
     let rafId = null;
     let phase = "idle";
     let phaseStart = 0;
+    let activeParams = null;
     let blocks = [];
 
     let isExporting = false;
+    let isPreviewStarting = false;
     let activeAudioCtx = null;
     let ffmpegInstance = null;
 
-    function setStatus(text, isActive = false) {
+    function setStatus(text, type = "normal") {
       statusEl.textContent = text;
-      statusEl.classList.toggle("active", isActive);
+      statusEl.classList.toggle("active", type === "active");
+      statusEl.classList.toggle("error", type === "error");
     }
 
     function updateButtons() {
       const ready = srcReady && rickReady;
-      const busy = phase !== "idle" || isExporting;
+      const busy = phase !== "idle" || isExporting || isPreviewStarting;
       previewBtn.disabled = !ready || busy;
       exportBtn.disabled = !ready || busy;
-      stopBtn.disabled = phase === "idle";
+      stopBtn.disabled = phase === "idle" && !isPreviewStarting;
+
+      const lockInputs = isExporting || phase !== "idle" || isPreviewStarting;
+      srcFileInput.disabled = lockInputs;
+      rickFileInput.disabled = lockInputs;
+      freezeAtInput.disabled = lockInputs;
+      freezeDurInput.disabled = lockInputs;
+      glitchVolumeInput.disabled = lockInputs;
+      blockSizeInput.disabled = lockInputs;
+      fitModeSelect.disabled = lockInputs;
     }
 
     async function loadFixedGlitchAudio() {
       try {
         const res = await fetch(GLITCH_AUDIO_URL, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        glitchAudioRaw = await res.arrayBuffer();
+        const buf = await res.arrayBuffer();
+        if (!buf || buf.byteLength === 0) throw new Error("Empty audio file");
+        glitchAudioRaw = buf;
         glitchBuffer = null;
       } catch (err) {
         glitchAudioRaw = null;
+        glitchBuffer = null;
+      }
+    }
+
+    function resetVideoSlot(video, isSrc) {
+      video.onloadeddata = null;
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+
+      if (isSrc) {
+        if (srcUrl) URL.revokeObjectURL(srcUrl);
+        srcUrl = null;
+        srcFile = null;
+        srcReady = false;
+      } else {
+        if (rickUrl) URL.revokeObjectURL(rickUrl);
+        rickUrl = null;
+        rickFile = null;
+        rickReady = false;
       }
     }
 
     function loadVideoFile(input, video, isSrc) {
+      const label = isSrc ? "元動画" : "リックロール動画";
       const file = input.files && input.files[0];
       if (!file) return;
 
-      const url = URL.createObjectURL(file);
-      if (isSrc) {
-        if (srcUrl) URL.revokeObjectURL(srcUrl);
-        srcUrl = url;
-        srcFile = file;
-        srcReady = false;
-      } else {
-        if (rickUrl) URL.revokeObjectURL(rickUrl);
-        rickUrl = url;
-        rickFile = file;
-        rickReady = false;
+      if (file.size <= 0) {
+        resetVideoSlot(video, isSrc);
+        setStatus(`${label}が空ファイルです。`, "error");
+        updateButtons();
+        return;
       }
 
-      video.src = url;
-      video.load();
-      video.onloadedmetadata = () => {
+      if (file.type && !file.type.startsWith("video/")) {
+        resetVideoSlot(video, isSrc);
+        setStatus(`${label}に動画ファイルを選択してください。`, "error");
+        updateButtons();
+        return;
+      }
+
+      resetVideoSlot(video, isSrc);
+      const url = URL.createObjectURL(file);
+      if (isSrc) {
+        srcUrl = url;
+        srcFile = file;
+      } else {
+        rickUrl = url;
+        rickFile = file;
+      }
+
+      setStatus(`${label}を読み込み中...`);
+      updateButtons();
+
+      const cleanupListeners = () => {
+        video.onloadeddata = null;
+        video.onerror = null;
+      };
+
+      video.onerror = () => {
+        cleanupListeners();
+        resetVideoSlot(video, isSrc);
+        setStatus(`${label}の読み込みに失敗しました。対応形式の動画を選択してください。`, "error");
+        updateButtons();
+      };
+
+      video.onloadeddata = () => {
+        cleanupListeners();
+        if (
+          !video.videoWidth ||
+          !video.videoHeight ||
+          !Number.isFinite(video.duration) ||
+          video.duration <= 0
+        ) {
+          resetVideoSlot(video, isSrc);
+          setStatus(`${label}の映像情報または長さを取得できませんでした。`, "error");
+          updateButtons();
+          return;
+        }
+
         if (isSrc) {
           srcReady = true;
           updateStageSize();
@@ -324,23 +410,68 @@
         }
 
         if (srcReady && rickReady) {
-          setStatus("準備完了", true);
+          setStatus("準備完了", "active");
         } else {
           setStatus("もう一方の動画を選択してください。");
         }
         updateButtons();
       };
+
+      video.src = url;
+      video.load();
     }
 
-    function getBlockSize() {
+    function getValidatedParams() {
+      const srcDur = srcVideo.duration;
+      if (!Number.isFinite(srcDur) || srcDur <= 0) {
+        throw new Error("元動画の長さが無効です。");
+      }
+
+      const rawFreezeAt = parseFloat(freezeAtInput.value);
+      const minFreezeAt = Math.min(0.1, srcDur);
+      const freezeAt = Number.isFinite(rawFreezeAt)
+        ? Math.max(minFreezeAt, Math.min(srcDur, rawFreezeAt))
+        : Math.min(3.0, srcDur);
+
+      const rawFreezeDur = parseFloat(freezeDurInput.value);
+      const freezeDur = Number.isFinite(rawFreezeDur)
+        ? Math.max(0, Math.min(30, rawFreezeDur))
+        : 0.6;
+
+      const rawVol = parseFloat(glitchVolumeInput.value);
+      const volume = Number.isFinite(rawVol)
+        ? Math.max(0, Math.min(2, rawVol))
+        : 1.0;
+
+      const rawBlock = parseInt(blockSizeInput.value, 10);
+      let blockSize = Number.isFinite(rawBlock)
+        ? Math.max(4, Math.min(64, rawBlock))
+        : 16;
+      if (blockSize % 2 !== 0) {
+        blockSize += 1;
+      }
+
+      const fitMode = fitModeSelect.value === "cover" ? "cover" : "contain";
+
+      freezeAtInput.value = freezeAt.toFixed(1);
+      freezeDurInput.value = freezeDur.toFixed(1);
+      glitchVolumeInput.value = volume.toFixed(1);
+      blockSizeInput.value = String(blockSize);
+      fitModeSelect.value = fitMode;
+
+      return { freezeAt, freezeDur, volume, blockSize, fitMode };
+    }
+
+    function getBlockSizeForStage() {
       const raw = parseInt(blockSizeInput.value, 10);
-      if (Number.isNaN(raw)) return 16;
-      return Math.max(4, Math.min(64, raw));
+      let size = Number.isFinite(raw) ? Math.max(4, Math.min(64, raw)) : 16;
+      if (size % 2 !== 0) size += 1;
+      return size;
     }
 
-    function updateStageSize() {
+    function updateStageSize(blockSizeOverride = null) {
       if (!srcVideo.videoWidth || !srcVideo.videoHeight) return;
-      const block = getBlockSize();
+      const block = blockSizeOverride || getBlockSizeForStage();
       const align = block % 2 === 0 ? block : block * 2;
       const w = Math.max(2, Math.floor(srcVideo.videoWidth / align) * align);
       const h = Math.max(2, Math.floor(srcVideo.videoHeight / align) * align);
@@ -408,10 +539,10 @@
       return sum / count;
     }
 
-    function buildBlocks() {
+    function buildBlocks(blockSize) {
       const w = stage.width;
       const h = stage.height;
-      const size = getBlockSize();
+      const size = blockSize;
       const cols = Math.floor(w / size);
       const rows = Math.floor(h / size);
 
@@ -467,8 +598,90 @@
       targetCtx.globalAlpha = 1;
     }
 
-    function captureCurrentFrame(video, targetCtx) {
-      drawVideoFit(targetCtx, video, stage.width, stage.height, fitModeSelect.value);
+    function captureCurrentFrame(video, targetCtx, fitMode) {
+      drawVideoFit(targetCtx, video, stage.width, stage.height, fitMode);
+    }
+
+    function waitForVideoFrame(video) {
+      return new Promise((resolve) => {
+        if (typeof video.requestVideoFrameCallback === "function") {
+          const timer = setTimeout(resolve, 150);
+          video.requestVideoFrameCallback(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        } else {
+          setTimeout(resolve, 50);
+        }
+      });
+    }
+
+    function seekVideo(video, targetSec, timeoutMs = SEEK_TIMEOUT_MS) {
+      return new Promise((resolve, reject) => {
+        const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : targetSec;
+        const clamped = Math.max(0, Math.min(duration, targetSec));
+
+        if (video.readyState >= 2 && Math.abs(video.currentTime - clamped) < 0.01) {
+          resolve();
+          return;
+        }
+
+        let settled = false;
+        let timerId = null;
+
+        const finish = (err = null) => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) clearTimeout(timerId);
+          video.removeEventListener("seeked", onSeeked);
+          video.removeEventListener("loadeddata", onLoadedData);
+          video.removeEventListener("error", onError);
+          if (err) {
+            reject(err);
+          } else {
+            resolve();
+          }
+        };
+
+        const onSeeked = () => {
+          if (video.readyState >= 2) {
+            finish();
+          }
+        };
+
+        const onLoadedData = () => {
+          if (Math.abs(video.currentTime - clamped) < 0.05) {
+            finish();
+          }
+        };
+
+        const onError = () => {
+          finish(new Error("動画のシーク中にエラーが発生しました。"));
+        };
+
+        timerId = setTimeout(() => {
+          finish(new Error("動画のシークがタイムアウトしました。"));
+        }, timeoutMs);
+
+        video.addEventListener("seeked", onSeeked);
+        video.addEventListener("loadeddata", onLoadedData);
+        video.addEventListener("error", onError);
+
+        try {
+          video.currentTime = clamped;
+        } catch (err) {
+          finish(err);
+        }
+      });
+    }
+
+    async function captureFirstRickFrame(fitMode) {
+      await seekVideo(rickVideo, 0);
+      await waitForVideoFrame(rickVideo);
+      if (rickVideo.readyState < 2) {
+        throw new Error("リックロール動画の最初のフレームを取得できませんでした。");
+      }
+      captureCurrentFrame(rickVideo, rickCapCtx, fitMode);
     }
 
     async function decodeGlitchDuration() {
@@ -478,23 +691,52 @@
       if (!glitchAudioRaw) {
         return FALLBACK_TRANS_DURATION_SEC;
       }
-      const tempCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        return FALLBACK_TRANS_DURATION_SEC;
+      }
+
+      let tempCtx = null;
       try {
+        tempCtx = new AudioCtx();
         const decoded = await tempCtx.decodeAudioData(glitchAudioRaw.slice(0));
+        if (!Number.isFinite(decoded.duration) || decoded.duration <= 0) {
+          return FALLBACK_TRANS_DURATION_SEC;
+        }
         return decoded.duration;
       } catch (err) {
         return FALLBACK_TRANS_DURATION_SEC;
       } finally {
-        tempCtx.close().catch(() => {});
+        if (tempCtx) {
+          tempCtx.close().catch(() => {});
+        }
       }
     }
 
     async function prepareAudioContext() {
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
+      activeTransDurSec = FALLBACK_TRANS_DURATION_SEC;
+      glitchBuffer = null;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        return { ok: false, message: "このブラウザは Web Audio に対応していないため無音で再生します。" };
       }
-      activeAudioCtx = audioCtx;
+
+      let audioCtx = null;
+      try {
+        audioCtx = new AudioCtx();
+        if (audioCtx.state === "suspended") {
+          await audioCtx.resume();
+        }
+        activeAudioCtx = audioCtx;
+      } catch (err) {
+        if (audioCtx) {
+          audioCtx.close().catch(() => {});
+        }
+        activeAudioCtx = null;
+        return { ok: false, message: "音声出力を初期化できなかったため無音で再生します。" };
+      }
 
       if (!glitchAudioRaw) {
         await loadFixedGlitchAudio();
@@ -502,45 +744,49 @@
 
       if (glitchAudioRaw) {
         try {
-          glitchBuffer = await audioCtx.decodeAudioData(glitchAudioRaw.slice(0));
-          activeTransDurSec = glitchBuffer.duration;
+          const decoded = await audioCtx.decodeAudioData(glitchAudioRaw.slice(0));
+          if (Number.isFinite(decoded.duration) && decoded.duration > 0) {
+            glitchBuffer = decoded;
+            activeTransDurSec = decoded.duration;
+          }
         } catch (err) {
           glitchBuffer = null;
           activeTransDurSec = FALLBACK_TRANS_DURATION_SEC;
+          return { ok: false, message: "分解音のデコードに失敗したため無音で再生します。" };
         }
-      } else {
-        activeTransDurSec = FALLBACK_TRANS_DURATION_SEC;
       }
+
+      return { ok: true, message: "" };
     }
 
-    function getVolume() {
-      const rawVol = parseFloat(glitchVolumeInput.value);
-      return Number.isNaN(rawVol) ? 1.0 : Math.max(0, Math.min(2, rawVol));
-    }
-
-    function startGlitchSound() {
+    function startGlitchSound(volume) {
       stopGlitchSound(false);
       if (!activeAudioCtx || !glitchBuffer) return;
 
-      const source = activeAudioCtx.createBufferSource();
-      source.buffer = glitchBuffer;
+      try {
+        const source = activeAudioCtx.createBufferSource();
+        source.buffer = glitchBuffer;
 
-      const gain = activeAudioCtx.createGain();
-      gain.gain.setValueAtTime(getVolume(), activeAudioCtx.currentTime);
+        const gain = activeAudioCtx.createGain();
+        gain.gain.setValueAtTime(volume, activeAudioCtx.currentTime);
 
-      source.connect(gain);
-      gain.connect(activeAudioCtx.destination);
+        source.connect(gain);
+        gain.connect(activeAudioCtx.destination);
 
-      source.onended = () => {
-        if (activeGlitchSource === source) {
-          activeGlitchSource = null;
-          activeGlitchGain = null;
-        }
-      };
+        source.onended = () => {
+          if (activeGlitchSource === source) {
+            activeGlitchSource = null;
+            activeGlitchGain = null;
+          }
+        };
 
-      source.start(0);
-      activeGlitchSource = source;
-      activeGlitchGain = gain;
+        source.start(0);
+        activeGlitchSource = source;
+        activeGlitchGain = gain;
+      } catch (err) {
+        activeGlitchSource = null;
+        activeGlitchGain = null;
+      }
     }
 
     function stopGlitchSound(fade = true) {
@@ -572,6 +818,7 @@
       srcVideo.pause();
       rickVideo.pause();
       phase = "idle";
+      activeParams = null;
 
       if (activeAudioCtx) {
         activeAudioCtx.close().catch(() => {});
@@ -582,28 +829,12 @@
       updateButtons();
     }
 
-    function seekVideo(video, targetSec) {
-      return new Promise((resolve) => {
-        const clamped = Math.max(0, Math.min(video.duration || targetSec, targetSec));
-        if (Math.abs(video.currentTime - clamped) < 0.01 && video.readyState >= 2) {
-          resolve();
-          return;
-        }
-        const onSeeked = () => {
-          video.removeEventListener("seeked", onSeeked);
-          resolve();
-        };
-        video.addEventListener("seeked", onSeeked);
-        video.currentTime = clamped;
-      });
-    }
-
     function canvasToJpegBytes(canvas, quality = 0.9) {
       return new Promise((resolve, reject) => {
         canvas.toBlob(
           (blob) => {
             if (!blob) {
-              reject(new Error("Canvas encoding failed"));
+              reject(new Error("Canvas の画像変換に失敗しました。"));
               return;
             }
             blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject);
@@ -614,10 +845,24 @@
       });
     }
 
+    function terminateFFmpeg() {
+      if (ffmpegInstance) {
+        try {
+          ffmpegInstance.terminate();
+        } catch (err) {}
+        ffmpegInstance = null;
+      }
+    }
+
     async function ensureFFmpeg() {
+      if (!window.FFmpegWASM || !window.FFmpegUtil) {
+        throw new Error("書き出しライブラリの読み込みに失敗しました。");
+      }
+
       if (ffmpegInstance && ffmpegInstance.loaded) {
         return ffmpegInstance;
       }
+
       const { FFmpeg } = window.FFmpegWASM;
       const { toBlobURL } = window.FFmpegUtil;
 
@@ -625,7 +870,7 @@
       ffmpeg.on("progress", ({ progress }) => {
         if (isExporting && Number.isFinite(progress)) {
           const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
-          setStatus(`書き出し中... ${pct}%`, true);
+          setStatus(`書き出し中... ${pct}%`, "active");
         }
       });
 
@@ -650,9 +895,15 @@
     }
 
     async function encodeVideoSegment(ffmpeg, inputName, outName, vf, trimEndSec = null) {
-      const trimArgs = trimEndSec !== null ? ["-t", trimEndSec.toFixed(3)] : [];
+      const hasTrim = trimEndSec !== null;
+      const trimArgs = hasTrim ? ["-t", trimEndSec.toFixed(3)] : [];
+      const audioFilter = hasTrim ? "aresample=async=1:first_pts=0,apad" : "aresample=async=1:first_pts=0";
       const commonOut = [
         "-vf", vf,
+        "-af", audioFilter,
+        "-r", String(EXPORT_FPS),
+        "-g", String(EXPORT_FPS),
+        "-video_track_timescale", String(VIDEO_TIMESCALE),
         "-c:v", "libx264",
         "-preset", "ultrafast",
         "-crf", "23",
@@ -661,13 +912,15 @@
         "-b:a", "128k",
         "-ar", "44100",
         "-ac", "2",
+        "-fflags", "+genpts",
+        "-avoid_negative_ts", "make_zero",
+        ...trimArgs,
         "-y",
         outName
       ];
 
       const codeWithAudio = await ffmpeg.exec([
         "-i", inputName,
-        ...trimArgs,
         "-map", "0:v:0",
         "-map", "0:a:0",
         ...commonOut
@@ -675,19 +928,35 @@
 
       if (codeWithAudio === 0) return;
 
+      const silentTrimArgs = hasTrim ? ["-t", trimEndSec.toFixed(3)] : ["-shortest"];
       const codeSilent = await ffmpeg.exec([
         "-i", inputName,
         "-f", "lavfi",
         "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-        ...trimArgs,
         "-map", "0:v:0",
         "-map", "1:a:0",
-        "-shortest",
-        ...commonOut
+        "-vf", vf,
+        "-af", audioFilter,
+        "-r", String(EXPORT_FPS),
+        "-g", String(EXPORT_FPS),
+        "-video_track_timescale", String(VIDEO_TIMESCALE),
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "23",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-ar", "44100",
+        "-ac", "2",
+        "-fflags", "+genpts",
+        "-avoid_negative_ts", "make_zero",
+        ...silentTrimArgs,
+        "-y",
+        outName
       ]);
 
       if (codeSilent !== 0) {
-        throw new Error(`Segment encode failed: ${outName}`);
+        throw new Error(`セグメント変換に失敗しました: ${outName}`);
       }
     }
 
@@ -697,12 +966,27 @@
           await ffmpeg.deleteFile(name);
         } catch (err) {}
       }
+      if (names instanceof Set) {
+        names.clear();
+      }
     }
 
     async function exportMp4() {
-      if (!srcReady || !rickReady || !srcFile || !rickFile) return;
-      stopAll();
+      if (isExporting || isPreviewStarting) return;
+      if (!srcReady || !rickReady || !srcFile || !rickFile) {
+        setStatus("2つの動画を選択してください。", "error");
+        return;
+      }
 
+      let params;
+      try {
+        params = getValidatedParams();
+      } catch (err) {
+        setStatus(err.message, "error");
+        return;
+      }
+
+      stopAll();
       isExporting = true;
       updateButtons();
 
@@ -712,77 +996,79 @@
       }
       downloadLink.style.display = "none";
 
-      const tempFiles = [];
+      const tempFiles = new Set();
       let ffmpeg = null;
+      let shouldResetFFmpeg = false;
 
       try {
-        setStatus("エンジン読込中...", true);
+        setStatus("エンジン読込中...", "active");
         ffmpeg = await ensureFFmpeg();
         const { fetchFile } = window.FFmpegUtil;
 
-        updateStageSize();
+        updateStageSize(params.blockSize);
         const w = stage.width;
         const h = stage.height;
-        const fitMode = fitModeSelect.value;
-        const vf = buildScaleFilter(w, h, fitMode);
-        const freezeAtRaw = parseFloat(freezeAtInput.value) || 3.0;
-        const freezeAt = Math.max(0.1, Math.min(srcVideo.duration || freezeAtRaw, freezeAtRaw));
-        const freezeDur = Math.max(0, parseFloat(freezeDurInput.value) || 0);
+        const vf = buildScaleFilter(w, h, params.fitMode);
         const transDurSec = await decodeGlitchDuration();
-        const vol = getVolume();
 
-        setStatus("フレーム生成中...", true);
-        await seekVideo(srcVideo, freezeAt);
-        await seekVideo(rickVideo, 0);
-        captureCurrentFrame(srcVideo, srcCapCtx);
-        captureCurrentFrame(rickVideo, rickCapCtx);
-        buildBlocks();
+        setStatus("フレーム生成中...", "active");
+        await seekVideo(srcVideo, params.freezeAt);
+        captureCurrentFrame(srcVideo, srcCapCtx, params.fitMode);
+        await captureFirstRickFrame(params.fitMode);
+        buildBlocks(params.blockSize);
 
         ctx.drawImage(srcCap, 0, 0);
-        if (freezeDur > 0) {
+        if (params.freezeDur > 0) {
           const freezeBytes = await canvasToJpegBytes(srcCap, 0.92);
           await ffmpeg.writeFile("freeze.jpg", freezeBytes);
-          tempFiles.push("freeze.jpg");
+          tempFiles.add("freeze.jpg");
         }
 
         const transFrames = Math.max(2, Math.round(transDurSec * EXPORT_FPS));
+        const frameFiles = [];
         for (let i = 0; i < transFrames; i++) {
           const rawT = i / (transFrames - 1);
           renderTransitionFrame(ctx, rawT);
           const name = `t_${String(i).padStart(4, "0")}.jpg`;
           const bytes = await canvasToJpegBytes(stage, 0.88);
           await ffmpeg.writeFile(name, bytes);
-          tempFiles.push(name);
+          tempFiles.add(name);
+          frameFiles.push(name);
         }
 
-        setStatus("動画処理中...", true);
+        setStatus("動画処理中...", "active");
         const srcInputName = `src_input${getFileExtension(srcFile)}`;
         const rickInputName = `rick_input${getFileExtension(rickFile)}`;
         await ffmpeg.writeFile(srcInputName, await fetchFile(srcFile));
+        tempFiles.add(srcInputName);
         await ffmpeg.writeFile(rickInputName, await fetchFile(rickFile));
-        tempFiles.push(srcInputName, rickInputName);
+        tempFiles.add(rickInputName);
 
         const hasGlitchAudio = Boolean(glitchAudioRaw);
         if (hasGlitchAudio) {
           await ffmpeg.writeFile("bugged.mp3", new Uint8Array(glitchAudioRaw.slice(0)));
-          tempFiles.push("bugged.mp3");
+          tempFiles.add("bugged.mp3");
         }
 
         const segments = [];
 
-        await encodeVideoSegment(ffmpeg, srcInputName, "seg1.mp4", vf, freezeAt);
+        await encodeVideoSegment(ffmpeg, srcInputName, "seg1.mp4", vf, params.freezeAt);
         segments.push("seg1.mp4");
-        tempFiles.push("seg1.mp4");
+        tempFiles.add("seg1.mp4");
+        await safeDeleteFiles(ffmpeg, [srcInputName]);
+        tempFiles.delete(srcInputName);
 
-        if (freezeDur > 0) {
+        if (params.freezeDur > 0) {
           const seg2Code = await ffmpeg.exec([
             "-loop", "1",
             "-framerate", String(EXPORT_FPS),
-            "-t", freezeDur.toFixed(3),
             "-i", "freeze.jpg",
             "-f", "lavfi",
             "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-            "-t", freezeDur.toFixed(3),
+            "-af", "aresample=async=1:first_pts=0",
+            "-r", String(EXPORT_FPS),
+            "-g", String(EXPORT_FPS),
+            "-video_track_timescale", String(VIDEO_TIMESCALE),
             "-c:v", "libx264",
             "-preset", "ultrafast",
             "-crf", "23",
@@ -791,24 +1077,39 @@
             "-b:a", "128k",
             "-ar", "44100",
             "-ac", "2",
-            "-shortest",
+            "-fflags", "+genpts",
+            "-avoid_negative_ts", "make_zero",
+            "-t", params.freezeDur.toFixed(3),
             "-y",
             "seg2.mp4"
           ]);
-          if (seg2Code !== 0) throw new Error("Segment encode failed: seg2.mp4");
+          if (seg2Code !== 0) throw new Error("静止セグメントの生成に失敗しました。");
           segments.push("seg2.mp4");
-          tempFiles.push("seg2.mp4");
+          tempFiles.add("seg2.mp4");
+          await safeDeleteFiles(ffmpeg, ["freeze.jpg"]);
+          tempFiles.delete("freeze.jpg");
         }
 
         const transAudioArgs = hasGlitchAudio
-          ? ["-i", "bugged.mp3", "-filter:a", `volume=${vol.toFixed(2)}`]
-          : ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"];
+          ? [
+              "-i", "bugged.mp3",
+              "-af", `volume=${params.volume.toFixed(2)},aresample=async=1:first_pts=0,apad`
+            ]
+          : [
+              "-f", "lavfi",
+              "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+              "-af", "aresample=async=1:first_pts=0"
+            ];
 
         const seg3Code = await ffmpeg.exec([
           "-framerate", String(EXPORT_FPS),
           "-i", "t_%04d.jpg",
           ...transAudioArgs,
-          "-t", transDurSec.toFixed(3),
+          "-map", "0:v:0",
+          "-map", "1:a:0",
+          "-r", String(EXPORT_FPS),
+          "-g", String(EXPORT_FPS),
+          "-video_track_timescale", String(VIDEO_TIMESCALE),
           "-c:v", "libx264",
           "-preset", "ultrafast",
           "-crf", "23",
@@ -817,47 +1118,89 @@
           "-b:a", "128k",
           "-ar", "44100",
           "-ac", "2",
-          "-shortest",
+          "-fflags", "+genpts",
+          "-avoid_negative_ts", "make_zero",
+          "-t", transDurSec.toFixed(3),
           "-y",
           "seg3.mp4"
         ]);
-        if (seg3Code !== 0) throw new Error("Segment encode failed: seg3.mp4");
+        if (seg3Code !== 0) throw new Error("分解セグメントの生成に失敗しました。");
         segments.push("seg3.mp4");
-        tempFiles.push("seg3.mp4");
+        tempFiles.add("seg3.mp4");
+        await safeDeleteFiles(ffmpeg, frameFiles);
+        for (const name of frameFiles) tempFiles.delete(name);
+        if (hasGlitchAudio) {
+          await safeDeleteFiles(ffmpeg, ["bugged.mp3"]);
+          tempFiles.delete("bugged.mp3");
+        }
 
         await encodeVideoSegment(ffmpeg, rickInputName, "seg4.mp4", vf, null);
         segments.push("seg4.mp4");
-        tempFiles.push("seg4.mp4");
+        tempFiles.add("seg4.mp4");
+        await safeDeleteFiles(ffmpeg, [rickInputName]);
+        tempFiles.delete(rickInputName);
 
         const listContent = segments.map((s) => `file '${s}'`).join("\n");
         await ffmpeg.writeFile("list.txt", new TextEncoder().encode(listContent));
-        tempFiles.push("list.txt");
+        tempFiles.add("list.txt");
 
-        const concatCode = await ffmpeg.exec([
+        let concatCode = await ffmpeg.exec([
           "-f", "concat",
           "-safe", "0",
           "-i", "list.txt",
           "-c", "copy",
+          "-fflags", "+genpts",
+          "-avoid_negative_ts", "make_zero",
           "-movflags", "+faststart",
           "-y",
           "out.mp4"
         ]);
-        if (concatCode !== 0) throw new Error("Concat failed");
-        tempFiles.push("out.mp4");
+
+        if (concatCode !== 0) {
+          concatCode = await ffmpeg.exec([
+            "-f", "concat",
+            "-safe", "0",
+            "-i", "list.txt",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-ar", "44100",
+            "-ac", "2",
+            "-af", "aresample=async=1:first_pts=0",
+            "-fflags", "+genpts",
+            "-avoid_negative_ts", "make_zero",
+            "-movflags", "+faststart",
+            "-y",
+            "out.mp4"
+          ]);
+        }
+
+        if (concatCode !== 0) throw new Error("動画の結合に失敗しました。");
+        tempFiles.add("out.mp4");
 
         const rawOut = await ffmpeg.readFile("out.mp4");
         const copied = new Uint8Array(rawOut);
+        if (copied.byteLength === 0) throw new Error("出力ファイルが空です。");
+
         const blob = new Blob([copied.buffer], { type: "video/mp4" });
         downloadUrl = URL.createObjectURL(blob);
         downloadLink.href = downloadUrl;
         downloadLink.style.display = "inline-block";
-        setStatus("書き出し完了", true);
+        setStatus("書き出し完了", "active");
       } catch (err) {
-        setStatus("書き出しに失敗しました。");
+        shouldResetFFmpeg = true;
+        setStatus(`書き出しに失敗しました: ${err.message || "不明なエラー"}`, "error");
         console.error(err);
       } finally {
         if (ffmpeg) {
-          await safeDeleteFiles(ffmpeg, tempFiles);
+          if (shouldResetFFmpeg) {
+            terminateFFmpeg();
+          } else {
+            await safeDeleteFiles(ffmpeg, tempFiles);
+          }
         }
         isExporting = false;
         updateButtons();
@@ -865,69 +1208,112 @@
     }
 
     async function startPreview() {
-      if (!srcReady || !rickReady) return;
+      if (isExporting || isPreviewStarting) return;
+      if (!srcReady || !rickReady) {
+        setStatus("2つの動画を選択してください。", "error");
+        return;
+      }
+
+      let params;
+      try {
+        params = getValidatedParams();
+      } catch (err) {
+        setStatus(err.message, "error");
+        return;
+      }
+
       stopAll();
-      updateStageSize();
-
-      srcVideo.currentTime = 0;
-      rickVideo.currentTime = 0;
-      srcVideo.muted = false;
-      rickVideo.muted = false;
-
-      await prepareAudioContext();
-
-      setStatus("再生中...", true);
-      phase = "src";
+      isPreviewStarting = true;
       updateButtons();
 
-      await srcVideo.play();
-      loop(performance.now());
+      try {
+        updateStageSize(params.blockSize);
+        srcVideo.muted = false;
+        rickVideo.muted = false;
+
+        setStatus("再生準備中...");
+        await seekVideo(srcVideo, 0);
+        await captureFirstRickFrame(params.fitMode);
+        const audioResult = await prepareAudioContext();
+
+        activeParams = params;
+        phase = "src";
+        isPreviewStarting = false;
+        updateButtons();
+
+        await srcVideo.play();
+        if (audioResult.ok) {
+          setStatus("再生中...", "active");
+        } else {
+          setStatus(audioResult.message, "error");
+        }
+
+        rafId = requestAnimationFrame(loop);
+      } catch (err) {
+        isPreviewStarting = false;
+        stopAll();
+        setStatus(`プレビューを開始できませんでした: ${err.message || "不明なエラー"}`, "error");
+        console.error(err);
+      }
     }
 
     function loop(now) {
-      const freezeAt = parseFloat(freezeAtInput.value) || 3.0;
-      const freezeDur = (parseFloat(freezeDurInput.value) || 0) * 1000;
-      const transDur = activeTransDurSec * 1000;
-      const fitMode = fitModeSelect.value;
+      if (phase === "idle" || !activeParams) return;
+
+      const { freezeAt, freezeDur, volume, blockSize, fitMode } = activeParams;
+      const freezeDurMs = freezeDur * 1000;
+      const transDurMs = activeTransDurSec * 1000;
 
       if (phase === "src") {
         drawVideoFit(ctx, srcVideo, stage.width, stage.height, fitMode);
         if (srcVideo.currentTime >= freezeAt || srcVideo.ended) {
           srcVideo.pause();
-          captureCurrentFrame(srcVideo, srcCapCtx);
-          captureCurrentFrame(rickVideo, rickCapCtx);
-          buildBlocks();
+          captureCurrentFrame(srcVideo, srcCapCtx, fitMode);
+          if (rickVideo.readyState >= 2) {
+            captureCurrentFrame(rickVideo, rickCapCtx, fitMode);
+          }
+          buildBlocks(blockSize);
           phase = "freeze";
           phaseStart = now;
         }
       } else if (phase === "freeze") {
         ctx.drawImage(srcCap, 0, 0);
-        if (now - phaseStart >= freezeDur) {
+        if (now - phaseStart >= freezeDurMs) {
           phase = "transition";
           phaseStart = now;
-          startGlitchSound();
+          startGlitchSound(volume);
         }
       } else if (phase === "transition") {
         const elapsedMs = now - phaseStart;
-        const rawT = Math.min(1, elapsedMs / transDur);
+        const rawT = Math.min(1, elapsedMs / transDurMs);
         renderTransitionFrame(ctx, rawT);
 
         if (rawT >= 1) {
           stopGlitchSound(true);
           phase = "rick";
-          rickVideo.play().catch(() => {});
+          rickVideo.play().catch((err) => {
+            console.warn(err);
+          });
         }
       } else if (phase === "rick") {
         drawVideoFit(ctx, rickVideo, stage.width, stage.height, fitMode);
         if (rickVideo.ended) {
           stopAll();
-          setStatus("完了", true);
+          setStatus("完了", "active");
           return;
         }
       }
 
       rafId = requestAnimationFrame(loop);
     }
+
+    window.addEventListener("beforeunload", () => {
+      stopAll();
+      terminateFFmpeg();
+      if (srcUrl) URL.revokeObjectURL(srcUrl);
+      if (rickUrl) URL.revokeObjectURL(rickUrl);
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    });
 
     srcFileInput.addEventListener("change", () => loadVideoFile(srcFileInput, srcVideo, true));
     rickFileInput.addEventListener("change", () => loadVideoFile(rickFileInput, rickVideo, false));
