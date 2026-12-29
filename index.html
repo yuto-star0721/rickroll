@@ -234,6 +234,7 @@
     const EXPORT_FPS = 30;
     const VIDEO_TIMESCALE = 30000;
     const SEEK_TIMEOUT_MS = 8000;
+    const FFMPEG_BASE_URL = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd";
     const FFMPEG_CORE_BASE_URL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd";
 
     const srcFileInput = document.getElementById("srcFile");
@@ -874,9 +875,10 @@
         }
       });
 
+      const classWorkerURL = await toBlobURL(`${FFMPEG_BASE_URL}/814.ffmpeg.js`, "text/javascript");
       const coreURL = await toBlobURL(`${FFMPEG_CORE_BASE_URL}/ffmpeg-core.js`, "text/javascript");
       const wasmURL = await toBlobURL(`${FFMPEG_CORE_BASE_URL}/ffmpeg-core.wasm`, "application/wasm");
-      await ffmpeg.load({ coreURL, wasmURL });
+      await ffmpeg.load({ classWorkerURL, coreURL, wasmURL });
 
       ffmpegInstance = ffmpeg;
       return ffmpeg;
