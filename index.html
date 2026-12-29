@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Pixel Rickroll Transition</title>
+  <title>Pixel Rickroll</title>
   <style>
     :root {
       --bg: #0d1117;
@@ -36,14 +36,8 @@
     }
 
     h1 {
-      margin: 0 0 8px;
+      margin: 0 0 18px;
       font-size: 1.5rem;
-    }
-
-    .subtitle {
-      margin: 0 0 20px;
-      color: var(--muted);
-      font-size: 0.95rem;
     }
 
     .card {
@@ -77,12 +71,6 @@
       background: var(--bg);
       color: var(--text);
       font-size: 0.9rem;
-    }
-
-    .hint {
-      margin-top: 4px;
-      font-size: 0.78rem;
-      color: var(--muted);
     }
 
     .actions {
@@ -171,17 +159,16 @@
 </head>
 <body>
   <div class="container">
-    <h1>Pixel Rickroll Transition</h1>
-    <p class="subtitle">元動画を途中で止めてピクセル分解し、<code>bugged.mp3</code> の元の長さそのままに合わせてリックロール動画へ切り替えるツールです。</p>
+    <h1>Pixel Rickroll</h1>
 
     <div class="card">
       <div class="grid">
         <div>
-          <label for="srcFile">元動画（MP4 / WebM 等）</label>
+          <label for="srcFile">元動画</label>
           <input type="file" id="srcFile" accept="video/*">
         </div>
         <div>
-          <label for="rickFile">リックロール動画（MP4 / WebM 等）</label>
+          <label for="rickFile">リックロール動画</label>
           <input type="file" id="rickFile" accept="video/*">
         </div>
         <div>
@@ -189,11 +176,11 @@
           <input type="number" id="freezeAt" value="3.0" min="0.1" step="0.1">
         </div>
         <div>
-          <label for="freezeDur">静止させる長さ（秒）</label>
+          <label for="freezeDur">静止時間（秒）</label>
           <input type="number" id="freezeDur" value="0.6" min="0" step="0.1">
         </div>
         <div>
-          <label for="glitchVolume">分解音の音量</label>
+          <label for="glitchVolume">音量</label>
           <input type="number" id="glitchVolume" value="1.0" min="0" max="2" step="0.1">
         </div>
         <div>
@@ -201,30 +188,22 @@
           <input type="number" id="blockSize" value="16" min="4" max="64" step="2">
         </div>
         <div>
-          <label for="mode">演出モード</label>
-          <select id="mode">
-            <option value="assemble">輝度マッチング再構成（おすすめ）</option>
-            <option value="scatter">ランダム飛散崩壊</option>
-          </select>
-        </div>
-        <div>
-          <label for="fitMode">アスペクト比が違う動画の表示方法</label>
+          <label for="fitMode">表示方法</label>
           <select id="fitMode">
-            <option value="contain">全体表示（余白は黒・推奨）</option>
-            <option value="cover">画面いっぱいに中央トリミング</option>
+            <option value="contain">全体表示</option>
+            <option value="cover">中央トリミング</option>
           </select>
         </div>
       </div>
 
       <div class="actions">
-        <button id="previewBtn" disabled>プレビュー再生</button>
-        <button id="recordBtn" class="secondary" disabled>WebMで録画して書き出し</button>
+        <button id="previewBtn" disabled>プレビュー</button>
+        <button id="recordBtn" class="secondary" disabled>録画して書き出し</button>
         <button id="stopBtn" class="danger" disabled>停止</button>
       </div>
 
-      <div id="audioStatus" class="hint">bugged.mp3 を読み込み中...</div>
-      <div id="status" class="status">元動画とリックロール動画の両方を選択してください。</div>
-      <a id="downloadLink" download="rickroll-transition.webm">録画した動画をダウンロード</a>
+      <div id="status" class="status">2つの動画を選択してください。</div>
+      <a id="downloadLink" download="rickroll-transition.webm">ダウンロード</a>
     </div>
 
     <div class="card">
@@ -238,19 +217,15 @@
   </div>
 
   <script>
-    // 分解時の固定音声（元の長さをそのまま分解時間として使用）
     const GLITCH_AUDIO_URL = "./bugged.mp3";
     const FALLBACK_TRANS_DURATION_SEC = 1.8;
 
     const srcFileInput = document.getElementById("srcFile");
     const rickFileInput = document.getElementById("rickFile");
-    const audioStatusEl = document.getElementById("audioStatus");
-
     const freezeAtInput = document.getElementById("freezeAt");
     const freezeDurInput = document.getElementById("freezeDur");
     const glitchVolumeInput = document.getElementById("glitchVolume");
     const blockSizeInput = document.getElementById("blockSize");
-    const modeSelect = document.getElementById("mode");
     const fitModeSelect = document.getElementById("fitMode");
 
     const previewBtn = document.getElementById("previewBtn");
@@ -265,7 +240,6 @@
     const srcVideo = document.getElementById("srcVideo");
     const rickVideo = document.getElementById("rickVideo");
 
-    // フレームキャプチャ用オフスクリーンcanvas
     const srcCap = document.createElement("canvas");
     const srcCapCtx = srcCap.getContext("2d", { willReadFrequently: true });
     const rickCap = document.createElement("canvas");
@@ -277,7 +251,6 @@
     let rickUrl = null;
     let downloadUrl = null;
 
-    // 分解音声（ArrayBuffer を保持し、再生時の AudioContext でデコード）
     let glitchAudioRaw = null;
     let glitchBuffer = null;
     let activeGlitchSource = null;
@@ -285,7 +258,7 @@
     let activeTransDurSec = FALLBACK_TRANS_DURATION_SEC;
 
     let rafId = null;
-    let phase = "idle"; // idle | src | freeze | transition | rick
+    let phase = "idle";
     let phaseStart = 0;
     let blocks = [];
 
@@ -314,10 +287,8 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         glitchAudioRaw = await res.arrayBuffer();
         glitchBuffer = null;
-        audioStatusEl.textContent = "音声準備完了: ./bugged.mp3（分解時間は音声の元の長さに固定）";
       } catch (err) {
         glitchAudioRaw = null;
-        audioStatusEl.textContent = "bugged.mp3 を読み込めませんでした。index.html と同じフォルダに配置し、GitHub Pages またはローカルサーバー経由で開いてください。";
       }
     }
 
@@ -347,9 +318,9 @@
         }
 
         if (srcReady && rickReady) {
-          setStatus("準備完了。プレビュー再生または録画できます。", true);
+          setStatus("準備完了", true);
         } else {
-          setStatus("もう一方の動画も選択してください。");
+          setStatus("もう一方の動画を選択してください。");
         }
         updateButtons();
       };
@@ -374,7 +345,6 @@
       rickCap.height = h;
     }
 
-    // アスペクト比を維持してキャンバスに描画（contain: 全体表示 / cover: 中央トリミング）
     function drawVideoFit(targetCtx, video, canvasW, canvasH, fitMode) {
       const vw = video.videoWidth || canvasW;
       const vh = video.videoHeight || canvasH;
@@ -437,7 +407,6 @@
       const size = getBlockSize();
       const cols = Math.floor(w / size);
       const rows = Math.floor(h / size);
-      const mode = modeSelect.value;
 
       const srcList = [];
       const dstList = [];
@@ -459,27 +428,17 @@
         }
       }
 
-      if (mode === "assemble") {
-        // 輝度順に並べて対応付けると、元動画のピクセルがリックロールに再構成される
-        srcList.sort((a, b) => a.lum - b.lum);
-        dstList.sort((a, b) => a.lum - b.lum);
-      }
+      srcList.sort((a, b) => a.lum - b.lum);
+      dstList.sort((a, b) => a.lum - b.lum);
 
-      const cx = w / 2;
-      const cy = h / 2;
       blocks = srcList.map((s, idx) => {
         const d = dstList[idx];
-        const angle = Math.atan2(s.sy - cy, s.sx - cx) + (Math.random() - 0.5) * 0.8;
-        const speed = 180 + Math.random() * 420;
         return {
           size,
           sx: s.sx,
           sy: s.sy,
           tx: d.tx,
-          ty: d.ty,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed,
-          rot: (Math.random() - 0.5) * Math.PI * 2.5
+          ty: d.ty
         };
       });
     }
@@ -502,12 +461,9 @@
 
       if (glitchAudioRaw) {
         try {
-          // decodeAudioData は ArrayBuffer を消費するため copy を渡す
           glitchBuffer = await audioCtx.decodeAudioData(glitchAudioRaw.slice(0));
           activeTransDurSec = glitchBuffer.duration;
-          audioStatusEl.textContent = `音声準備完了: ./bugged.mp3（分解時間 ${activeTransDurSec.toFixed(2)}秒 固定）`;
         } catch (err) {
-          console.warn("bugged.mp3 のデコードに失敗しました:", err);
           glitchBuffer = null;
           activeTransDurSec = FALLBACK_TRANS_DURATION_SEC;
         }
@@ -541,7 +497,6 @@
         }
       };
 
-      // bugged.mp3 を元の長さのまま最初から最後まで1回だけ再生
       source.start(0);
       activeGlitchSource = source;
       activeGlitchGain = gain;
@@ -564,9 +519,7 @@
         } else {
           src.stop();
         }
-      } catch (err) {
-        // すでに停止済みの場合は無視
-      }
+      } catch (err) {}
     }
 
     function stopAll() {
@@ -605,7 +558,6 @@
       const canvasStream = stage.captureStream(30);
       const tracks = [...canvasStream.getVideoTracks()];
 
-      // 動画音声 + bugged.mp3（Web Audio）を同じ destination に合成
       if (activeAudioCtx && activeRecordDest) {
         try {
           if (typeof srcVideo.captureStream === "function") {
@@ -625,9 +577,7 @@
           if (audioTracks.length > 0) {
             tracks.push(audioTracks[0]);
           }
-        } catch (err) {
-          console.warn("音声合成をスキップして映像のみで録画します:", err);
-        }
+        } catch (err) {}
       }
 
       const mixedStream = new MediaStream(tracks);
@@ -646,7 +596,7 @@
         downloadUrl = URL.createObjectURL(blob);
         downloadLink.href = downloadUrl;
         downloadLink.style.display = "inline-block";
-        setStatus("書き出し完了！下のリンクからダウンロードできます。", true);
+        setStatus("書き出し完了", true);
       };
       recorder.start();
     }
@@ -666,10 +616,10 @@
       if (withRecording) {
         isRecording = true;
         setupRecorder();
-        setStatus("録画しながら再生中...", true);
+        setStatus("録画中...", true);
       } else {
         isRecording = false;
-        setStatus("プレビュー再生中...", true);
+        setStatus("再生中...", true);
       }
 
       phase = "src";
@@ -683,7 +633,6 @@
       const freezeAt = parseFloat(freezeAtInput.value) || 3.0;
       const freezeDur = (parseFloat(freezeDurInput.value) || 0) * 1000;
       const transDur = activeTransDurSec * 1000;
-      const mode = modeSelect.value;
       const fitMode = fitModeSelect.value;
 
       if (phase === "src") {
@@ -708,59 +657,31 @@
         const rawT = Math.min(1, elapsedMs / transDur);
         const t = easeInOutCubic(rawT);
 
-        if (mode === "assemble") {
-          ctx.fillStyle = "#000000";
-          ctx.fillRect(0, 0, stage.width, stage.height);
-          for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i];
-            const x = b.sx + (b.tx - b.sx) * t;
-            const y = b.sy + (b.ty - b.sy) * t;
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, stage.width, stage.height);
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          const x = b.sx + (b.tx - b.sx) * t;
+          const y = b.sy + (b.ty - b.sy) * t;
 
-            ctx.globalAlpha = 1 - t;
-            ctx.drawImage(srcCap, b.sx, b.sy, b.size, b.size, x, y, b.size, b.size);
-            ctx.globalAlpha = t;
-            ctx.drawImage(rickCap, b.tx, b.ty, b.size, b.size, x, y, b.size, b.size);
-          }
-          ctx.globalAlpha = 1;
-        } else {
-          // 背景にリックロールの1フレームを敷き、元フレームのブロックを飛散させる
-          ctx.drawImage(rickCap, 0, 0);
-          for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i];
-            const x = b.sx + b.vx * t;
-            const y = b.sy + b.vy * t;
-            ctx.save();
-            ctx.globalAlpha = Math.max(0, 1 - t * 1.15);
-            ctx.translate(x + b.size / 2, y + b.size / 2);
-            ctx.rotate(b.rot * t);
-            ctx.drawImage(
-              srcCap,
-              b.sx,
-              b.sy,
-              b.size,
-              b.size,
-              -b.size / 2,
-              -b.size / 2,
-              b.size,
-              b.size
-            );
-            ctx.restore();
-          }
+          ctx.globalAlpha = 1 - t;
+          ctx.drawImage(srcCap, b.sx, b.sy, b.size, b.size, x, y, b.size, b.size);
+          ctx.globalAlpha = t;
+          ctx.drawImage(rickCap, b.tx, b.ty, b.size, b.size, x, y, b.size, b.size);
         }
+        ctx.globalAlpha = 1;
 
         if (rawT >= 1) {
           stopGlitchSound(true);
           phase = "rick";
-          rickVideo.play().catch((err) => {
-            console.warn("リックロール再生エラー:", err);
-          });
+          rickVideo.play().catch(() => {});
         }
       } else if (phase === "rick") {
         drawVideoFit(ctx, rickVideo, stage.width, stage.height, fitMode);
         if (rickVideo.ended) {
           stopAll();
           if (!isRecording) {
-            setStatus("再生終了。もう一度再生するか録画できます。", true);
+            setStatus("完了", true);
           }
           return;
         }
