@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pixel Rickroll Transition</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --accent-hover: #79b8ff;
+      --danger: #f85149;
+      --success: #3fb950;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.5rem;
+    }
+
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 18px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    input[type="file"],
+    input[type="number"],
+    select {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.9rem;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    button {
+      padding: 10px 16px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--accent);
+      color: #0d1117;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+    }
+
+    button.secondary:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    button.danger {
+      background: var(--danger);
+      color: #ffffff;
+      border-color: var(--danger);
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .stage-wrap {
+      display: flex;
+      justify-content: center;
+      background: #010409;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    canvas {
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .status {
+      margin-top: 10px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .status.active {
+      color: var(--success);
+    }
+
+    video {
+      display: none;
+    }
+
+    #downloadLink {
+      display: none;
+      margin-top: 12px;
+      color: var(--accent);
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    #downloadLink:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Pixel Rickroll Transition</h1>
+    <p class="subtitle">元動画を途中で止めてピクセル分解し、リックロール動画へ切り替えるプレビュー＆書き出しツールです。</p>
+
+    <div class="card">
+      <div class="grid">
+        <div>
+          <label for="srcFile">元動画（MP4 / WebM 等）</label>
+          <input type="file" id="srcFile" accept="video/*">
+        </div>
+        <div>
+          <label for="rickFile">リックロール動画（MP4 / WebM 等）</label>
+          <input type="file" id="rickFile" accept="video/*">
+        </div>
+        <div>
+          <label for="freezeAt">停止する秒数</label>
+          <input type="number" id="freezeAt" value="3.0" min="0.1" step="0.1">
+        </div>
+        <div>
+          <label for="freezeDur">静止させる長さ（秒）</label>
+          <input type="number" id="freezeDur" value="0.6" min="0" step="0.1">
+        </div>
+        <div>
+          <label for="transDur">分解・再構成の長さ（秒）</label>
+          <input type="number" id="transDur" value="1.8" min="0.3" step="0.1">
+        </div>
+        <div>
+          <label for="blockSize">ブロックサイズ（px）</label>
+          <input type="number" id="blockSize" value="16" min="4" max="64" step="2">
+        </div>
+        <div>
+          <label for="mode">演出モード</label>
+          <select id="mode">
+            <option value="assemble">輝度マッチング再構成（おすすめ）</option>
+            <option value="scatter">ランダム飛散崩壊</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="previewBtn" disabled>プレビュー再生</button>
+        <button id="recordBtn" class="secondary" disabled>WebMで録画して書き出し</button>
+        <button id="stopBtn" class="danger" disabled>停止</button>
+      </div>
+
+      <div id="status" class="status">元動画とリックロール動画の両方を選択してください。</div>
+      <a id="downloadLink" download="rickroll-transition.webm">録画した動画をダウンロード</a>
+    </div>
+
+    <div class="card">
+      <div class="stage-wrap">
+        <canvas id="stage" width="640" height="360"></canvas>
+      </div>
+    </div>
+
+    <video id="srcVideo" playsinline crossorigin="anonymous"></video>
+    <video id="rickVideo" playsinline crossorigin="anonymous"></video>
+  </div>
+
+  <script>
+    const srcFileInput = document.getElementById("srcFile");
+    const rickFileInput = document.getElementById("rickFile");
+    const freezeAtInput = document.getElementById("freezeAt");
+    const freezeDurInput = document.getElementById("freezeDur");
+    const transDurInput = document.getElementById("transDur");
+    const blockSizeInput = document.getElementById("blockSize");
+    const modeSelect = document.getElementById("mode");
+
+    const previewBtn = document.getElementById("previewBtn");
+    const recordBtn = document.getElementById("recordBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const statusEl = document.getElementById("status");
+    const downloadLink = document.getElementById("downloadLink");
+
+    const stage = document.getElementById("stage");
+    const ctx = stage.getContext("2d");
+
+    const srcVideo = document.getElementById("srcVideo");
+    const rickVideo = document.getElementById("rickVideo");
+
+    // フレームキャプチャ用オフスクリーンcanvas
+    const srcCap = document.createElement("canvas");
+    const srcCapCtx = srcCap.getContext("2d", { willReadFrequently: true });
+    const rickCap = document.createElement("canvas");
+    const rickCapCtx = rickCap.getContext("2d", { willReadFrequently: true });
+
+    let srcReady = false;
+    let rickReady = false;
+    let srcUrl = null;
+    let rickUrl = null;
+    let downloadUrl = null;
+
+    let rafId = null;
+    let phase = "idle"; // idle | src | freeze | transition | rick
+    let phaseStart = 0;
+    let blocks = [];
+
+    let recorder = null;
+    let recordedChunks = [];
+    let isRecording = false;
+    let activeAudioCtx = null;
+
+    function setStatus(text, isActive = false) {
+      statusEl.textContent = text;
+      statusEl.classList.toggle("active", isActive);
+    }
+
+    function updateButtons() {
+      const ready = srcReady && rickReady;
+      const running = phase !== "idle";
+      previewBtn.disabled = !ready || running;
+      recordBtn.disabled = !ready || running;
+      stopBtn.disabled = !running;
+    }
+
+    function loadVideoFile(input, video, isSrc) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+
+      const url = URL.createObjectURL(file);
+      if (isSrc) {
+        if (srcUrl) URL.revokeObjectURL(srcUrl);
+        srcUrl = url;
+        srcReady = false;
+      } else {
+        if (rickUrl) URL.revokeObjectURL(rickUrl);
+        rickUrl = url;
+        rickReady = false;
+      }
+
+      video.src = url;
+      video.load();
+      video.onloadedmetadata = () => {
+        if (isSrc) {
+          srcReady = true;
+          const block = getBlockSize();
+          const w = Math.max(block, Math.floor(video.videoWidth / block) * block);
+          const h = Math.max(block, Math.floor(video.videoHeight / block) * block);
+          stage.width = w;
+          stage.height = h;
+          srcCap.width = w;
+          srcCap.height = h;
+          rickCap.width = w;
+          rickCap.height = h;
+        } else {
+          rickReady = true;
+        }
+
+        if (srcReady && rickReady) {
+          setStatus("準備完了。プレビュー再生または録画できます。", true);
+        } else {
+          setStatus("もう一方の動画も選択してください。");
+        }
+        updateButtons();
+      };
+    }
+
+    function getBlockSize() {
+      const raw = parseInt(blockSizeInput.value, 10);
+      if (Number.isNaN(raw)) return 16;
+      return Math.max(4, Math.min(64, raw));
+    }
+
+    function easeInOutCubic(t) {
+      return t < 0.5
+        ? 4 * t * t * t
+        : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    }
+
+    function avgLuminance(ctx2d, x, y, size) {
+      const data = ctx2d.getImageData(x, y, size, size).data;
+      let sum = 0;
+      const count = size * size;
+      for (let i = 0; i < data.length; i += 4) {
+        sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      }
+      return sum / count;
+    }
+
+    function buildBlocks() {
+      const w = stage.width;
+      const h = stage.height;
+      const size = getBlockSize();
+      const cols = Math.floor(w / size);
+      const rows = Math.floor(h / size);
+      const mode = modeSelect.value;
+
+      const srcList = [];
+      const dstList = [];
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = c * size;
+          const y = r * size;
+          srcList.push({
+            sx: x,
+            sy: y,
+            lum: avgLuminance(srcCapCtx, x, y, size)
+          });
+          dstList.push({
+            tx: x,
+            ty: y,
+            lum: avgLuminance(rickCapCtx, x, y, size)
+          });
+        }
+      }
+
+      if (mode === "assemble") {
+        // 輝度順に並べて対応付けると、元動画のピクセルがリックロールに再構成される
+        srcList.sort((a, b) => a.lum - b.lum);
+        dstList.sort((a, b) => a.lum - b.lum);
+      }
+
+      const cx = w / 2;
+      const cy = h / 2;
+      blocks = srcList.map((s, idx) => {
+        const d = dstList[idx];
+        const angle = Math.atan2(s.sy - cy, s.sx - cx) + (Math.random() - 0.5) * 0.8;
+        const speed = 180 + Math.random() * 420;
+        return {
+          size,
+          sx: s.sx,
+          sy: s.sy,
+          tx: d.tx,
+          ty: d.ty,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          rot: (Math.random() - 0.5) * Math.PI * 2.5
+        };
+      });
+    }
+
+    function captureCurrentFrame(video, targetCtx) {
+      targetCtx.clearRect(0, 0, stage.width, stage.height);
+      targetCtx.drawImage(video, 0, 0, stage.width, stage.height);
+    }
+
+    function stopAll() {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      srcVideo.pause();
+      rickVideo.pause();
+      phase = "idle";
+
+      if (recorder && recorder.state !== "inactive") {
+        recorder.stop();
+      }
+      isRecording = false;
+
+      if (activeAudioCtx) {
+        activeAudioCtx.close().catch(() => {});
+        activeAudioCtx = null;
+      }
+
+      updateButtons();
+    }
+
+    function setupRecorder() {
+      if (downloadUrl) {
+        URL.revokeObjectURL(downloadUrl);
+        downloadUrl = null;
+      }
+      downloadLink.style.display = "none";
+      recordedChunks = [];
+
+      const canvasStream = stage.captureStream(30);
+      const tracks = [...canvasStream.getVideoTracks()];
+
+      // 音声トラックを合成（ブラウザ非対応環境では映像のみで録画）
+      try {
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        activeAudioCtx = audioCtx;
+        const dest = audioCtx.createMediaStreamDestination();
+
+        if (typeof srcVideo.captureStream === "function") {
+          const sStream = srcVideo.captureStream();
+          if (sStream.getAudioTracks().length > 0) {
+            audioCtx.createMediaStreamSource(sStream).connect(dest);
+          }
+        }
+        if (typeof rickVideo.captureStream === "function") {
+          const rStream = rickVideo.captureStream();
+          if (rStream.getAudioTracks().length > 0) {
+            audioCtx.createMediaStreamSource(rStream).connect(dest);
+          }
+        }
+
+        const audioTracks = dest.stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          tracks.push(audioTracks[0]);
+        }
+      } catch (err) {
+        console.warn("音声合成をスキップして映像のみで録画します:", err);
+      }
+
+      const mixedStream = new MediaStream(tracks);
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
+        ? "video/webm;codecs=vp9,opus"
+        : "video/webm";
+
+      recorder = new MediaRecorder(mixedStream, { mimeType });
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordedChunks.push(e.data);
+        }
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: "video/webm" });
+        downloadUrl = URL.createObjectURL(blob);
+        downloadLink.href = downloadUrl;
+        downloadLink.style.display = "inline-block";
+        setStatus("書き出し完了！下のリンクからダウンロードできます。", true);
+      };
+      recorder.start();
+    }
+
+    async function startPlayback(withRecording) {
+      if (!srcReady || !rickReady) return;
+      stopAll();
+
+      const block = getBlockSize();
+      const w = Math.max(block, Math.floor(srcVideo.videoWidth / block) * block);
+      const h = Math.max(block, Math.floor(srcVideo.videoHeight / block) * block);
+      stage.width = w;
+      stage.height = h;
+      srcCap.width = w;
+      srcCap.height = h;
+      rickCap.width = w;
+      rickCap.height = h;
+
+      srcVideo.currentTime = 0;
+      rickVideo.currentTime = 0;
+      srcVideo.muted = false;
+      rickVideo.muted = false;
+
+      if (withRecording) {
+        isRecording = true;
+        setupRecorder();
+        setStatus("録画しながら再生中...", true);
+      } else {
+        isRecording = false;
+        setStatus("プレビュー再生中...", true);
+      }
+
+      phase = "src";
+      updateButtons();
+
+      await srcVideo.play();
+      loop(performance.now());
+    }
+
+    function loop(now) {
+      const freezeAt = parseFloat(freezeAtInput.value) || 3.0;
+      const freezeDur = (parseFloat(freezeDurInput.value) || 0) * 1000;
+      const transDur = Math.max(0.3, parseFloat(transDurInput.value) || 1.8) * 1000;
+      const mode = modeSelect.value;
+
+      if (phase === "src") {
+        ctx.drawImage(srcVideo, 0, 0, stage.width, stage.height);
+        if (srcVideo.currentTime >= freezeAt || srcVideo.ended) {
+          srcVideo.pause();
+          captureCurrentFrame(srcVideo, srcCapCtx);
+          captureCurrentFrame(rickVideo, rickCapCtx);
+          buildBlocks();
+          phase = "freeze";
+          phaseStart = now;
+        }
+      } else if (phase === "freeze") {
+        ctx.drawImage(srcCap, 0, 0);
+        if (now - phaseStart >= freezeDur) {
+          phase = "transition";
+          phaseStart = now;
+        }
+      } else if (phase === "transition") {
+        const rawT = Math.min(1, (now - phaseStart) / transDur);
+        const t = easeInOutCubic(rawT);
+
+        if (mode === "assemble") {
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(0, 0, stage.width, stage.height);
+          for (let i = 0; i < blocks.length; i++) {
+            const b = blocks[i];
+            const x = b.sx + (b.tx - b.sx) * t;
+            const y = b.sy + (b.ty - b.sy) * t;
+
+            ctx.globalAlpha = 1 - t;
+            ctx.drawImage(srcCap, b.sx, b.sy, b.size, b.size, x, y, b.size, b.size);
+            ctx.globalAlpha = t;
+            ctx.drawImage(rickCap, b.tx, b.ty, b.size, b.size, x, y, b.size, b.size);
+          }
+          ctx.globalAlpha = 1;
+        } else {
+          // 背景にリックロールの1フレームを敷き、元フレームのブロックを飛散させる
+          ctx.drawImage(rickCap, 0, 0);
+          for (let i = 0; i < blocks.length; i++) {
+            const b = blocks[i];
+            const x = b.sx + b.vx * t;
+            const y = b.sy + b.vy * t;
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - t * 1.15);
+            ctx.translate(x + b.size / 2, y + b.size / 2);
+            ctx.rotate(b.rot * t);
+            ctx.drawImage(
+              srcCap,
+              b.sx,
+              b.sy,
+              b.size,
+              b.size,
+              -b.size / 2,
+              -b.size / 2,
+              b.size,
+              b.size
+            );
+            ctx.restore();
+          }
+        }
+
+        if (rawT >= 1) {
+          phase = "rick";
+          rickVideo.play().catch((err) => {
+            console.warn("リックロール再生エラー:", err);
+          });
+        }
+      } else if (phase === "rick") {
+        ctx.drawImage(rickVideo, 0, 0, stage.width, stage.height);
+        if (rickVideo.ended) {
+          stopAll();
+          if (!isRecording) {
+            setStatus("再生終了。もう一度再生するか録画できます。", true);
+          }
+          return;
+        }
+      }
+
+      rafId = requestAnimationFrame(loop);
+    }
+
+    srcFileInput.addEventListener("change", () => loadVideoFile(srcFileInput, srcVideo, true));
+    rickFileInput.addEventListener("change", () => loadVideoFile(rickFileInput, rickVideo, false));
+    previewBtn.addEventListener("click", () => startPlayback(false));
+    recordBtn.addEventListener("click", () => startPlayback(true));
+    stopBtn.addEventListener("click", () => {
+      stopAll();
+      setStatus("停止しました。");
+    });
+  </script>
+</body>
+</html>
